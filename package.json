@@ -4,6 +4,7 @@
   "description": "",
   "scripts": {
     "dev": "tsx src/main.ts",
+    "commission": "tsx src/cli/commission.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
