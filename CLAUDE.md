@@ -1,0 +1,245 @@
+# Matter connectivity service (home hub)
+
+Context for any agent working in this repo. Read it all before responding.
+
+---
+
+## 1. How to work with the user (most important)
+
+The user is a senior CS student building this project **to learn**. They know Python, JavaScript and C well (only basic Java).
+Do not explain loops, functions, HTTP, git or other CS basics. What they lack is advanced, domain-specific knowledge.
+
+**Teaching rules (apply for the whole project):**
+
+1. **Don't write the codebase for them.** Explain the concept, tell them what to build, let them write it, then review it.
+   Exception: if they explicitly ask you to implement something, do it, then explain what you wrote.
+   (They did this once for Step 3.)
+2. **Go very slowly.** One small concept or task per message. Use plain, simple, "explain it like I'm a child"
+   language and everyday analogies. They explicitly said a compact multi-concept overview was "way too fast."
+3. Snippets under ~15 lines are fine to show an unfamiliar API. Larger code only if they ask.
+4. After each step, give a **"Done when:"** check so they can verify it works.
+5. Ask a quick comprehension question now and then.
+6. **matter.js's API changes between versions.** Check the installed package or its current docs before giving API
+   advice. Don't guess. (0.18 replaced the whole controller API; see section 6.)
+7. If they ask for a summary/explanation, answer directly; don't push them back to the task in the same breath
+   more than necessary.
+
+**Analogies already established (reuse them for consistency):**
+
+| Matter term | Analogy used |
+|---|---|
+| Node | a house (one physical device) |
+| Endpoint | a numbered room. Room 0 = "paperwork office" (device info, network setup), present on every device. Room 1+ = rooms where real work happens. A 4-outlet strip has rooms 1–4. |
+| Cluster | an appliance in a room (`OnOff` = light switch, `LevelControl` = dimmer knob, `BooleanState` = open/closed reporter). One job = one appliance. |
+| Attribute | a display screen showing current state (Read it) |
+| Command | a button (Invoke/press it) |
+| Event | a diary of what happened, with timestamps |
+| Fabric | a family that uses a wax seal. The **root key** is the seal; each member gets an ID card stamped with it (a **NOC**). Only the hub holds the seal; devices hold their own ID card + what the seal looks like (root public cert). |
+| matter.js | a car engine. The matter.js shell was someone else's car (human types commands); we are building our own car around the same engine, with an API as its controls. |
+| Commissioning window | a door. `CM=0` closed, `CM=1` open (basic), `CM=2` open (enhanced, opened by an existing admin's "share"). |
+
+---
+
+## 2. The project
+
+A home automation + security system. **The hub is a Jetson Orin Nano**; every device reports to it.
+Sibling repos in `~/Coding/home-automation/`:
+
+- `doorbell-camera/`: Tapo C100 over RTSP, face recognition (OpenCV YuNet + SFace)
+- `voice-assistant/`: **Atlas**, the voice assistant (uses Claude as its LLM)
+- `mobile-app/`: the user's own mobile app
+- `matter-playground/`: throwaway folder with the matter.js shell (see section 7)
+- `matter-connectivity/`: **this repo**: the Matter support service only
+
+This repo is a **standalone service**. Atlas, the mobile app and automations will talk to it later through a **local API**.
+
+### Milestone goal
+
+On the laptop (same network as a real Matter device):
+
+- commission (pair) a Matter device
+- list devices and see their state
+- turn a light/plug on/off and set brightness
+- get live updates when the device changes elsewhere (e.g. physical button)
+- restart the program and still have the devices (persistent pairing)
+
+The same code must later run on the **Jetson (Linux, ARM64)**. Nothing macOS-only.
+
+### Design decisions (already made, don't re-argue unless something is broken)
+
+- **Matter-first.** High-quality, seamless support for good devices, not every device. **No Home Assistant.**
+- **Adapter architecture.** The core uses the user's own internal device model, e.g. `Light { on, brightness }`,
+  `Plug { on }`, `ContactSensor { open }`. Matter is one adapter that translates into it. Later: an RTSP/ONVIF camera
+  adapter and the user's own proprietary-protocol adapter. **Nothing outside `src/adapters/matter/` imports Matter
+  types.** `core/` never imports from `adapters/`.
+- **Local only.** Hub ↔ device traffic stays on the LAN. No cloud.
+- **Thread later.** This milestone uses Matter-over-Wi-Fi. On the Jetson: internal Thread radio (ESP32-H2/C6 or
+  nRF52840 as an OpenThread RCP over UART) + OpenThread Border Router. Adding Thread must need no changes to the
+  Matter code (Thread devices are still IPv6 to the controller once a border router exists).
+- **Own devices later** with their own protocol; Matter stays the secondary option for third-party devices.
+- **Stack:** TypeScript + Node.js + **matter.js** as the controller. `chip-tool` (connectedhomeip) is only a possible
+  learning/debug comparison tool, not used. The user asked why not connectedhomeip: it's the CSA's C++ reference
+  implementation (mainly used for device firmware); matter.js follows the same spec, fits TS, and needs no huge C++
+  build. Both would be valid; matter.js was kept.
+- **Local API:** REST for commands + WebSocket for live state. Bind to localhost by default, require an API token.
+
+### Control & commissioning architecture (decided in conversation)
+
+- **Only the hub speaks Matter.** It is the single Matter admin and the only holder of fabric keys.
+  `Phone app → (hub's local API: REST/WS) → Hub → (Matter) → device`. The phone never talks Matter directly.
+- **Commissioning is phone-first** (like Apple/Google/SmartThings). The user explicitly rejected "hub does BLE"
+  because the hub can't be carried to the device. Flow:
+  1. User scans the Matter QR code in the user's own mobile app.
+  2. The phone OS does BLE + Wi-Fi provisioning: iOS `MatterSupport` framework / Android Google Play Services Matter
+     API (check current Apple/Google docs when building; these APIs change).
+  3. The OS opens a commissioning window and hands the app a code.
+  4. App sends it to the hub: `POST /commission { code }`.
+  5. Hub does **on-network commissioning** and becomes the device's admin.
+- So **the hub never needs Bluetooth.** Its only commissioning job is on-network pairing with a code.
+  A "hub tries BLE first, phone as fallback" hybrid was mentioned by the user as an idea; it's deferred, not planned.
+- **Testing before the mobile app exists:** Apple Home (or Google Home) stands in for steps 2–3: add the device there,
+  "Turn On Pairing Mode" → code → pair the hub with it.
+- **Remote access** (phone away from home) is a later topic (e.g. VPN like Tailscale, or a relay). For now phone and
+  hub are on the same Wi-Fi.
+
+---
+
+## 3. Hardware & network
+
+- **Device:** TP-Link **Tapo P125M** smart plug (Matter over Wi-Fi; device type 266 `OnOffPlugInUnit`, vendor 4488
+  = TP-Link). Endpoint 1 has `OnOff` (plus `Identify`, `Groups`, `Descriptor`).
+- **Laptop:** macOS, Node **v26**, npm **v11**, TypeScript **7**. Same Wi-Fi as the plug, VPN off. mDNS + IPv6 work.
+  macOS firewall is off.
+- **Current plug state:** commissioned into **Apple Home** (first admin) and into the **matter.js shell's fabric**
+  (from Step 1). It is **not yet** in this service's fabric. It reports fabric index 3 on the shell's fabric
+  (Apple often uses two fabrics).
+- Jetson: check later that it actually has Bluetooth/Wi-Fi hardware (only relevant if hub-side BLE is ever added).
+
+---
+
+## 4. Plan and progress
+
+One phase at a time; don't jump ahead.
+
+| Step | Goal | Status |
+|---|---|---|
+| 0 | Concepts: nodes → endpoints → clusters → attributes/commands/events; Read/Write/Invoke/Subscribe; commissioning; fabrics/NOCs; multi-admin | ✅ Done (taught slowly with analogies; events concept was cut short at user's request: "I'll learn as we build") |
+| 1 | Watch Matter work: commission + toggle + read `OnOff` with an existing tool | ✅ Done (matter.js shell; plug toggled and read from terminal) |
+| 2 | Repo skeleton: layout, TypeScript, config; empty service logs "ready" | ✅ Done. Lint + tests deliberately deferred to Step 9. User prefers creating folders as needed rather than up front. |
+| 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). **Changes staged but not committed yet.** |
+| 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ⏭️ **Next** |
+| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Done when: `list devices` prints the plug as `Plug` with state. | |
+| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). | |
+| 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
+| 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
+| 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | |
+| 10 | Jetson plan (discussion only unless asked): systemd service, network/IPv6 checks, Thread RCP + OTBR, passing Thread dataset to the controller. | |
+
+---
+
+## 5. Current code
+
+```
+matter-connectivity/
+  CLAUDE.md
+  package.json            "type": "module"; scripts: dev = tsx src/main.ts, typecheck = tsc --noEmit
+  tsconfig.json           target ES2023, module/moduleResolution NodeNext, strict, rootDir src, outDir dist,
+                          skipLibCheck, types: ["node"]
+  .gitignore              node_modules/, data/, dist/
+  data/                   chmod 700. matter.js storage (fabric keys!). git-ignored.
+  src/
+    main.ts               loadConfig → startController → log "ready"; SIGINT/SIGTERM → controller.close() → "stopped"
+                          (shuttingDown flag prevents double close)
+    config.ts             loadConfig(): { dataDir } = resolve(HUB_DATA_DIR ?? "data")
+    adapters/matter/
+      controller.ts       startController(dataDir): ServerNode
+```
+
+`startController` does: mkdir + chmod 700 on dataDir → `Environment.default.vars.set("storage.path", dataDir)` →
+`vars.set("runtime.signals", false)` (main.ts owns shutdown order, so matter.js must not handle Ctrl-C itself) →
+`ServerNode.create(ServerNode.RootEndpointWithoutGroupcast.with(ControllerBehavior), { id: "hub",
+commissioning: { enabled: false }, controller: { adminFabricLabel: "Home Hub" },
+subscriptions: { persistenceEnabled: false } })` → `node.env.load(FabricAuthority).defaultFabric(...)` →
+`node.start()`; closes the node if startup throws.
+
+Storage lands in `data/hub/` (e.g. `certificates.rootKeyPair` = the root private key, the most sensitive file).
+Logs on first run: `Created new credentials`; later runs: `Loaded stored credentials` + `Rotated NOC for fabric 1`
+(fresh controller NOC each run, same root/fabric).
+
+**Planned layout** (create folders as needed): `src/core/` (device model + state store, no Matter imports),
+`src/adapters/matter/` (only place importing matter.js), `src/api/` (REST + WS), `src/cli/` (commission, list
+devices), `test/`.
+
+**Dependencies:** `@matter/main` ^0.18.1; dev: `typescript` ^7, `tsx`, `@types/node` ^26.
+
+---
+
+## 6. matter.js 0.18 API notes (verified against the installed package and the official migration guide)
+
+- 0.18 deprecated `CommissioningController` / `PairedNode`. New API: a controller is a **`ServerNode` with
+  `ControllerBehavior`**; commissioned devices are **`ClientNode`s** in `serverNode.peers`.
+  Guide: `docs/MIGRATION_CONTROLLER_018.md` in github.com/matter-js/matter.js.
+- Imports: `@matter/main` re-exports `@matter/general` + `@matter/node` (+ datatypes) and auto-loads the Node.js
+  platform. `FabricAuthority` comes from `@matter/main/protocol`. Other sub-paths: `@matter/main/clusters/*`,
+  `behaviors/*`, `devices/*`, `endpoints/*`.
+- Key mappings from the guide:
+  - commission: `serverNode.peers.commission(opts)` (or discovered `clientNode.commission(opts)`)
+  - get node: `serverNode.peers.get(fabric.addressOf(nodeId))`; list: `serverNode.peers.commissioned`
+  - endpoints: `clientNode.endpoints` / `.endpoints.for(id)`; state: `stateOf(XxxClient)`;
+    commands: `endpoint.act(a => a.get(XxxClient).cmd(req))` or `commandsOf(...)`
+  - remove: `clientNode.decommission()`; discovery: `serverNode.peers.discover(opts)` / `peers.locate(opts)`
+  - start/close: `serverNode.start()` / `serverNode.close()`; reset: `serverNode.erase()`
+  - **Register listeners before `node.start()`**, or initial reports are missed.
+  - Use the `Fabric` object returned by `defaultFabric()` (it rotates the NOC once per runtime).
+- Env vars: `storage.path` (storage root), `runtime.signals` (matter.js SIGINT handling, default true).
+- Re-verify anything else against the installed package before advising.
+
+---
+
+## 7. Lessons learned / gotchas
+
+- **Tapo app setup is not Matter.** The plug was first added through the Tapo app's own system; it then sat in
+  `CM=0` (commissioning window closed) with no Matter admin able to open a window, so PASE failed with
+  "unreachable." Replugging didn't help (it counted as already set up). **Fix:** factory reset → add via Apple Home
+  (a real Matter admin) → "Turn On Pairing Mode" → `CM=2` → pairing succeeded. TP-Link's forums confirm you must set
+  up the P125M in the Matter controller app you want to use.
+- **Debug commissioning windows with `dns-sd`** (built into macOS):
+  `dns-sd -B _matterc._udp local.` (list commissionable devices), `dns-sd -L <instance> _matterc._udp local.`
+  (shows TXT incl. `CM=`), `dns-sd -B _matter._tcp local.` (operational/fabric records).
+- **`@matter/nodejs-shell` 0.18.0 bin bug:** its `matter-shell` bin points to `dist/cjs/app.js`, which isn't shipped
+  (ESM only), so `npx matter-shell` 404s. Run `node node_modules/@matter/nodejs-shell/dist/esm/app.js` instead.
+- **npm 11 `allow-scripts`:** native install scripts (BLE: `@stoprocent/noble`, `bleno`, `bluetooth-hci-socket`;
+  `usb`; `serialport`; `fsevents`) are skipped unless approved (`npm approve-scripts`). Fine as long as no BLE is
+  used.
+- **TypeScript 7** no longer auto-includes `@types/*`; `"types": ["node"]` is required in tsconfig.
+- **ESM + NodeNext:** relative imports must end in `.js` even for `.ts` files.
+- matter.js now ships ESM only → project is `"type": "module"`.
+- The user's **home directory had an accidental empty git repo** (no commits, no remotes); it was moved to the
+  Trash. This repo now has its own `.git`. Watch for anything that would commit outside the project.
+- Shell storage is `~/.matter/shell-0` (unencrypted keys; the shell is a dev tool only, per its README).
+
+---
+
+## 8. Security responsibilities
+
+Matter already handles device authentication and encryption (attestation, PASE, CASE, NOCs). **Don't reinvent it.**
+The user's job:
+
+- **Protect fabric storage** (`data/`): never committed (`.gitignore`), `chmod 700`, keep out of backups/sync and
+  images by accident, consider this on the Jetson (e.g. `/var/lib/hub` via `HUB_DATA_DIR`). Whoever copies it can
+  control every device, issue new NOCs, and remove other admins (e.g. Apple Home), silently.
+- **Secure the local API:** auth token, localhost by default (or TLS).
+- **Never log secrets:** key material, pairing/setup codes, API tokens. (Pairing codes are short-lived but still
+  treat them like passwords; don't paste them in chats or logs.)
+- A future `.env` (Step 8, API token) must be git-ignored; commit a `.env.example` instead.
+
+---
+
+## 9. Open to-dos
+
+- Commit the Step 3 changes (currently staged).
+- **Step 4** is next: on-network commissioning from the service's own code, using an Apple Home pairing-mode code.
+- When done with the shell (around Step 4): run `commission pair unpair 1` in the shell **first** (frees the plug's
+  fabric slot), then delete `~/.matter/shell-0` and `~/Coding/home-automation/matter-playground`.
+- Unanswered comprehension question to the user: why rotating the hub's NOC each run is useful while the root
+  stays the same.
