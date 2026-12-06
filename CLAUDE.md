@@ -110,9 +110,9 @@ The same code must later run on the **Jetson (Linux, ARM64)**. Nothing macOS-onl
   = TP-Link). Endpoint 1 has `OnOff` (plus `Identify`, `Groups`, `Descriptor`).
 - **Laptop:** macOS, Node **v26**, npm **v11**, TypeScript **7**. Same Wi-Fi as the plug, VPN off. mDNS + IPv6 work.
   macOS firewall is off.
-- **Current plug state:** commissioned into **Apple Home** (first admin) and into the **matter.js shell's fabric**
-  (from Step 1). It is **not yet** in this service's fabric. It reports fabric index 3 on the shell's fabric
-  (Apple often uses two fabrics).
+- **Current plug state:** commissioned into **Apple Home** (first admin), the **matter.js shell's fabric** (from
+  Step 1, to be removed) and **this service's fabric** ("Home Hub", local id `peer1`, address `@1:1`, Step 4).
+  Devices usually allow ~5 fabrics; Apple may use two.
 - Jetson: check later that it actually has Bluetooth/Wi-Fi hardware (only relevant if hub-side BLE is ever added).
 
 ---
@@ -126,9 +126,9 @@ One phase at a time; don't jump ahead.
 | 0 | Concepts: nodes → endpoints → clusters → attributes/commands/events; Read/Write/Invoke/Subscribe; commissioning; fabrics/NOCs; multi-admin | ✅ Done (taught slowly with analogies; events concept was cut short at user's request: "I'll learn as we build") |
 | 1 | Watch Matter work: commission + toggle + read `OnOff` with an existing tool | ✅ Done (matter.js shell; plug toggled and read from terminal) |
 | 2 | Repo skeleton: layout, TypeScript, config; empty service logs "ready" | ✅ Done. Lint + tests deliberately deferred to Step 9. User prefers creating folders as needed rather than up front. |
-| 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). **Changes staged but not committed yet.** |
-| 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ⏭️ **Next** |
-| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Done when: `list devices` prints the plug as `Plug` with state. | |
+| 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). Committed. |
+| 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ✅ Done and verified: `npm run commission` paired the plug (`Paired. Device id: peer1`); `npm run dev` afterwards restored it from `data/` and reconnected via CASE with no code, then subscribed automatically. Open issue: device attestation not fully checked (see section 9). |
+| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Done when: `list devices` prints the plug as `Plug` with state. | ⏭️ **Next** |
 | 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). | |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
@@ -142,7 +142,8 @@ One phase at a time; don't jump ahead.
 ```
 matter-connectivity/
   CLAUDE.md
-  package.json            "type": "module"; scripts: dev = tsx src/main.ts, typecheck = tsc --noEmit
+  package.json            "type": "module"; scripts: dev = tsx src/main.ts, commission = tsx src/cli/commission.ts,
+                          typecheck = tsc --noEmit
   tsconfig.json           target ES2023, module/moduleResolution NodeNext, strict, rootDir src, outDir dist,
                           skipLibCheck, types: ["node"]
   .gitignore              node_modules/, data/, dist/
@@ -151,9 +152,24 @@ matter-connectivity/
     main.ts               loadConfig → startController → log "ready"; SIGINT/SIGTERM → controller.close() → "stopped"
                           (shuttingDown flag prevents double close)
     config.ts             loadConfig(): { dataDir } = resolve(HUB_DATA_DIR ?? "data")
+    cli/
+      commission.ts       one-off command: prompts for the pairing code (prompt, not argv, so it never lands in shell
+                          history), normalizes "1234-567-8901" → digits ("MT:" QR payloads kept as-is), starts the
+                          controller, pairs, prints the device id, always closes the controller in `finally`.
+                          Never logs the code; errors print only error.message. Must not run while `npm run dev` runs
+                          (both lock data/).
     adapters/matter/
       controller.ts       startController(dataDir): ServerNode
+      commission.ts       commissionDevice(node, pairingCode): Promise<string>
+                          = node.peers.commission({ pairingCode, timeout: Seconds(60) }); returns client.id
+                          (matter.js local id like "peer1", not the Matter node id) as a plain string so Matter
+                          types stay inside the adapter.
 ```
+
+On `npm run dev`, matter.js automatically restores commissioned peers from `data/` (endpoint structure is cached,
+e.g. `hub.@1:1.ep1 ... OnOffPlugInUnit`), reconnects with CASE (`Sigma1/2/3`, "Restored 1 resumption records"),
+and subscribes (`Subscription successful ... interval ~1m`). No code was written for this; it's the default
+`autoStartCommissionedPeers` behavior.
 
 `startController` does: mkdir + chmod 700 on dataDir → `Environment.default.vars.set("storage.path", dataDir)` →
 `vars.set("runtime.signals", false)` (main.ts owns shutdown order, so matter.js must not handle Ctrl-C itself) →
@@ -217,6 +233,12 @@ devices), `test/`.
 - The user's **home directory had an accidental empty git repo** (no commits, no remotes); it was moved to the
   Trash. This repo now has its own `.git`. Watch for anything that would commit outside the project.
 - Shell storage is `~/.matter/shell-0` (unencrypted keys; the shell is a dev tool only, per its README).
+- **Logs are very noisy (DEBUG, with hex payloads).** matter.js redacts the IPK (`ipkValue: (redacted)`), but
+  structured logging and a sane default level are part of Step 9.
+- **Attestation warning on our hub:** `DclServiceUnavailable ... skipping PAA trust store, chain, and revocation
+  checks`. Our controller has no `DclCertificateService`, so it does **not** fully verify devices are genuine
+  certified hardware. The shell did (`Downloaded and stored 74 new certificates`) because it adds an
+  `OtaProviderEndpoint`, which pulls in `DclBehavior`. See section 9.
 
 ---
 
@@ -237,9 +259,16 @@ The user's job:
 
 ## 9. Open to-dos
 
-- Commit the Step 3 changes (currently staged).
-- **Step 4** is next: on-network commissioning from the service's own code, using an Apple Home pairing-mode code.
-- When done with the shell (around Step 4): run `commission pair unpair 1` in the shell **first** (frees the plug's
-  fabric slot), then delete `~/.matter/shell-0` and `~/Coding/home-automation/matter-playground`.
+- Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
+- **Step 5** is next: read the plug's endpoints/clusters and map them to the internal model (`Plug { on }`), with a
+  `list devices` command.
+- **Decision needed: full device attestation.** Enable matter.js's DCL certificate service (e.g. via
+  `DclBehavior`; verify the exact 0.18 API in the installed package first) so the hub verifies devices are genuine.
+  Trade-off to discuss with the user: it downloads the CSA's certificate list from the internet (on-network
+  hub ↔ device traffic stays local; this is a separate download that can be cached). Security-relevant: without
+  it, a fake device could pose as certified hardware.
+- **Shell is no longer needed:** run `commission pair unpair 1` in the shell **first** (frees the plug's fabric
+  slot), then delete `~/.matter/shell-0` and `~/Coding/home-automation/matter-playground`.
 - Unanswered comprehension question to the user: why rotating the hub's NOC each run is useful while the root
-  stays the same.
+  stays the same. (A related question, what proves the hub's identity on reconnect, was answered by Claude: its
+  NOC signed by the fabric root; the pairing code is only for the first introduction.)
