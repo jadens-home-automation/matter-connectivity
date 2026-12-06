@@ -68,8 +68,16 @@ The same code must later run on the **Jetson (Linux, ARM64)**. Nothing macOS-onl
 ### Design decisions (already made, don't re-argue unless something is broken)
 
 - **Matter-first.** High-quality, seamless support for good devices, not every device. **No Home Assistant.**
-- **Adapter architecture.** The core uses the user's own internal device model, e.g. `Light { on, brightness }`,
-  `Plug { on }`, `ContactSensor { open }`. Matter is one adapter that translates into it. Later: an RTSP/ONVIF camera
+- **Adapter architecture.** The core uses the user's own internal device model. Matter is one adapter that
+  translates into it.
+- **Ability-based device model (decided in Step 5).** A device is `id`, `name`, `online` plus a set of
+  **abilities** (like Google Home "traits" / SmartThings "capabilities"), e.g. `onOff { on }`,
+  `brightness { level }` (0–100 %), `contact { open }`. Abilities are written once; new devices are combinations
+  of existing abilities. This replaced the original fixed-kinds idea (`Plug`, `Light`, `ContactSensor`) because
+  writing every kind felt like too much work and would leave devices unsupported. Matter clusters map almost
+  1:1 to abilities (`OnOff` → `onOff`, `LevelControl` → `brightness`, `BooleanState` → `contact`). Devices with
+  unknown clusters still appear, with only their known abilities. Matter's raw device-type list is not exposed
+  to the app. Later: an RTSP/ONVIF camera
   adapter and the user's own proprietary-protocol adapter. **Nothing outside `src/adapters/matter/` imports Matter
   types.** `core/` never imports from `adapters/`.
 - **Local only.** Hub ↔ device traffic stays on the LAN. No cloud.
@@ -128,7 +136,7 @@ One phase at a time; don't jump ahead.
 | 2 | Repo skeleton: layout, TypeScript, config; empty service logs "ready" | ✅ Done. Lint + tests deliberately deferred to Step 9. User prefers creating folders as needed rather than up front. |
 | 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). Committed. |
 | 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ✅ Done and verified: `npm run commission` paired the plug (`Paired. Device id: peer1`); `npm run dev` afterwards restored it from `data/` and reconnected via CASE with no code, then subscribed automatically. Open issue: device attestation not fully checked (see section 9). |
-| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Done when: `list devices` prints the plug as `Plug` with state. | ⏭️ **Next** |
+| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | ⏭️ **In progress: Part 1** |
 | 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). | |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |

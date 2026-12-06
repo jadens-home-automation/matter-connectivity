@@ -1,0 +1,25 @@
+// The hub's own device model. Every adapter (Matter, cameras, the custom protocol) translates into these types.
+// Nothing here may know about Matter or any other protocol.
+
+/**
+ * What a device can do. Each key is optional: present means the device has that ability.
+ * Add a new ability as one new key; devices are just combinations of abilities.
+ */
+export interface Abilities {
+    /** Can be switched on and off (plugs, lights, fans...). */
+    onOff?: { on: boolean };
+    /** Can be dimmed. Percent, 0–100. */
+    brightness?: { level: number };
+    /** Reports whether something (door, window) is open. Read-only. */
+    contact?: { open: boolean };
+}
+
+export interface Device {
+    /** Stable, unique id, e.g. "matter:peer1:1". Apps and Atlas refer to devices by this. */
+    id: string;
+    /** Human-readable name to show the user. */
+    name: string;
+    /** Whether the hub can currently reach the device. */
+    online: boolean;
+    abilities: Abilities;
+}
