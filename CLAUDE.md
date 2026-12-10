@@ -137,7 +137,7 @@ One phase at a time; don't jump ahead.
 | 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). Committed. |
 | 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ✅ Done and verified: `npm run commission` paired the plug (`Paired. Device id: peer1`); `npm run dev` afterwards restored it from `data/` and reconnected via CASE with no code, then subscribed automatically. Open issue: device attestation not fully checked (see section 9). |
 | 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | 🟡 Parts 1–4 written (`core/devices.ts`, `adapters/matter/inspect.ts`, `adapters/matter/translate.ts`, `npm run devices`). Prints `{ id: "matter:peer1:1", name: "Mini Smart Wi-Fi Plug", online, abilities: { onOff: { on } } }`. **Only verified offline** (laptop was on another network); still to verify at home that it shows `online: true` and a live `on` value. Only the `onOff` rule exists so far; brightness/contact rules come later. |
-| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). | |
+| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 In progress (Part 1 done) |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
 | 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | |
@@ -180,6 +180,10 @@ matter-connectivity/
                           work room with ≥1 known ability; id = "matter:<peerId>:<room>"; room number appended
                           to the name only if the node has several work rooms. One rule per ability
                           (abilitiesOf); only onOff so far.
+                          Also deviceIdFor({ peerId, room }) and parseDeviceId(id) → MatterAddress | undefined
+                          (Step 6 Part 1). parseDeviceId returns undefined (doesn't throw) for: non-"matter" prefix,
+                          wrong part count, empty peer, non-integer or leading-zero room, room 0. Bad ids are
+                          expected API input; callers (later the API) turn undefined into a "device not found".
       controller.ts       startController(dataDir): ServerNode
       commission.ts       commissionDevice(node, pairingCode): Promise<string>
                           = node.peers.commission({ pairingCode, timeout: Seconds(60) }); returns client.id
