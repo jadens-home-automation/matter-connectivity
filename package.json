@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "tsx src/main.ts",
     "commission": "tsx src/cli/commission.ts",
+    "devices": "tsx src/cli/list-devices.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],

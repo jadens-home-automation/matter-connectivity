@@ -136,7 +136,7 @@ One phase at a time; don't jump ahead.
 | 2 | Repo skeleton: layout, TypeScript, config; empty service logs "ready" | ✅ Done. Lint + tests deliberately deferred to Step 9. User prefers creating folders as needed rather than up front. |
 | 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). Committed. |
 | 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ✅ Done and verified: `npm run commission` paired the plug (`Paired. Device id: peer1`); `npm run dev` afterwards restored it from `data/` and reconnected via CASE with no code, then subscribed automatically. Open issue: device attestation not fully checked (see section 9). |
-| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | ⏭️ **In progress: Part 1** |
+| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | 🟡 Parts 1–4 written (`core/devices.ts`, `adapters/matter/inspect.ts`, `adapters/matter/translate.ts`, `npm run devices`). Prints `{ id: "matter:peer1:1", name: "Mini Smart Wi-Fi Plug", online, abilities: { onOff: { on } } }`. **Only verified offline** (laptop was on another network); still to verify at home that it shows `online: true` and a live `on` value. Only the `onOff` rule exists so far; brightness/contact rules come later. |
 | 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). | |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
@@ -166,7 +166,20 @@ matter-connectivity/
                           controller, pairs, prints the device id, always closes the controller in `finally`.
                           Never logs the code; errors print only error.message. Must not run while `npm run dev` runs
                           (both lock data/).
+      list-devices.ts     `npm run devices` (`-- --raw` also prints Matter's rooms/clusters): starts the controller,
+                          waits up to 15 s for peers to connect, prints toDevices(inspectDevices(...)), closes.
+    core/
+      devices.ts          Abilities { onOff?, brightness? (0–100 %), contact? } and Device { id, name, online,
+                          abilities }. No imports.
     adapters/matter/
+      inspect.ts          waitForConnections(node, ms) (polls peer.lifecycle.isConnected); inspectDevices(node) →
+                          plain PairedDeviceInfo[] { id, name (nodeLabel || productName), connected,
+                          rooms: { number, clusters (behaviors.supported keys), onOff? } }.
+                          Uses BasicInformationClient / OnOffClient from @matter/main/behaviors/*.
+      translate.ts        toDevices(paired): Device[]. Pure function, no matter.js. Skips room 0; one Device per
+                          work room with ≥1 known ability; id = "matter:<peerId>:<room>"; room number appended
+                          to the name only if the node has several work rooms. One rule per ability
+                          (abilitiesOf); only onOff so far.
       controller.ts       startController(dataDir): ServerNode
       commission.ts       commissionDevice(node, pairingCode): Promise<string>
                           = node.peers.commission({ pairingCode, timeout: Seconds(60) }); returns client.id
@@ -268,8 +281,12 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
-- **Step 5** is next: read the plug's endpoints/clusters and map them to the internal model (`Plug { on }`), with a
-  `list devices` command.
+- **Finish Step 5:** run `npm run devices` at home (same Wi-Fi as the plug) and confirm `online: true` and a live
+  `on` value. Then Step 6 (commands).
+- **Storage:** matter.js uses its file key-value driver (`data/hub/driver.json`: kind file, type kv); one file per
+  key, e.g. `nodes.peer1.endpoints.1.6.0` = peer1 → endpoint 1 → cluster 6 (OnOff) → attribute 0 (onOff).
+  The hub has **no storage of its own yet**; the Device list is rebuilt from matter.js each time. User-facing
+  data (custom device names, rooms, automations) will need its own store later (SQLite likely, ~Step 8).
 - **Decision needed: full device attestation.** Enable matter.js's DCL certificate service (e.g. via
   `DclBehavior`; verify the exact 0.18 API in the installed package first) so the hub verifies devices are genuine.
   Trade-off to discuss with the user: it downloads the CSA's certificate list from the internet (on-network
