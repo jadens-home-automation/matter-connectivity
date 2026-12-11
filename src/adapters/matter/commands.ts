@@ -7,12 +7,13 @@ import {
     DeviceOfflineError,
     UnsupportedAbilityError,
 } from "../../core/errors.js";
+import type { OnOffAction } from "../../core/devices.js";
 import { parseDeviceId } from "./translate.js";
 
 // Commands: the translator in the other direction. "Turn on matter:peer1:1" → house peer1, room 1,
 // OnOff appliance, press the On button. Matter's own errors never leave this file: they become core DeviceErrors.
 
-export type OnOffAction = "on" | "off" | "toggle";
+export type { OnOffAction };
 
 /**
  * How long to wait for a device to confirm a command. matter.js on its own keeps retrying an unreachable device

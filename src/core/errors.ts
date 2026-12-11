@@ -6,7 +6,8 @@ export type DeviceErrorCode =
     | "not_found" //   no device with this id
     | "unsupported" // the device doesn't have the ability the command needs
     | "offline" //     the device didn't answer in time
-    | "rejected"; //   the device answered but refused or failed the command
+    | "rejected" //    the device answered but refused or failed the command
+    | "commissioning_failed"; // pairing a new device didn't work (window closed, wrong code, unreachable...)
 
 export class DeviceError extends Error {
     constructor(
@@ -34,6 +35,13 @@ export class UnsupportedAbilityError extends DeviceError {
 export class DeviceOfflineError extends DeviceError {
     constructor(deviceId: string, timeoutMs: number) {
         super("offline", deviceId, `Device "${deviceId}" didn't respond within ${timeoutMs / 1000} s (offline?)`);
+    }
+}
+
+export class CommissioningFailedError extends DeviceError {
+    /** `reason` must never contain the pairing code. */
+    constructor(reason: string) {
+        super("commissioning_failed", "", `Pairing failed: ${reason}`);
     }
 }
 

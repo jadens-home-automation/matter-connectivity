@@ -139,7 +139,7 @@ One phase at a time; don't jump ahead.
 | 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | ✅ Done and verified live on the home network: `npm run devices` printed `{ id: "matter:peer1:1", name: "Mini Smart Wi-Fi Plug", online: true, abilities: { onOff: { on: true } } }`. Only the `onOff` rule exists so far; brightness/contact rules come later. |
 | 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 Parts 1–2 done, basic Part 4 CLI exists (`npm run set -- <id> on\|off\|toggle`). ✅ Done (brightness deferred). Typed errors + 10 s command timeout. Verified: bad ids → `[not_found]`; withTimeout tested with fake promises; **user confirmed on hardware** that toggling switches the plug and the unplugged case fails with `[offline]`. |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | ✅ Done. All 4 parts built (`core/state.ts`, `adapters/matter/live.ts`, `beforeStart` hook in controller, `main.ts` prints `[device] …` lines). Max subscription interval lowered to 15 s (user's choice; was ~1 min → ~1m39s offline detection). User confirmed on hardware that it works with the 15 s interval. |
-| 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
+| 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | ✅ Done (`src/api/server.ts`, token + host/port in `config.ts`, wired in `main.ts`). Verified on a throwaway hub (separate `HUB_DATA_DIR`, no devices): 401 without/wrong token, 200 list, 404s, 400 bad body/JSON, 502 commissioning_failed for a malformed code (code not logged), WS rejected without token and snapshot with token, binds 127.0.0.1 only, token file 0600, clean shutdown. **User confirmed on the real hub:** `curl` toggle switches the plug and the change shows up on the WebSocket (`wscat`). |
 | 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | |
 | 10 | Jetson plan (discussion only unless asked): systemd service, network/IPv6 checks, Thread RCP + OTBR, passing Thread dataset to the controller. | |
 
@@ -157,11 +157,28 @@ matter-connectivity/
   .gitignore              node_modules/, data/, dist/
   data/                   chmod 700. matter.js storage (fabric keys!). git-ignored.
   src/
-    main.ts               creates a DeviceStore and prints every change ("[device] updated <name> (<id>): online, on
+    main.ts               (Step 8) builds DeviceActions { setOnOff, commission } from the Matter adapter, starts the
+                          API after the controller (closes the controller if the API fails to start, e.g. port in
+                          use), prints "API listening on …" and the token file path. Shutdown order: api.close() →
+                          stop listening → controller.close().
+                          Also creates a DeviceStore and prints every change ("[device] updated <name> (<id>): online, on
                           → online, off"); startController(dataDir, async node => { connectStore(node, store);
                           await applySubscriptionSettings(node) }) so both happen before going online; logs "ready". SIGINT/SIGTERM → stop listening →
                           controller.close() → "stopped" (shuttingDown flag prevents double close)
-    config.ts             loadConfig(): { dataDir } = resolve(HUB_DATA_DIR ?? "data")
+    config.ts             loadConfig(): { dataDir: resolve(HUB_DATA_DIR ?? "data"), api: { host: HUB_API_HOST ??
+                          "127.0.0.1", port: HUB_API_PORT ?? 8787 } }. loadApiToken(dataDir): HUB_API_TOKEN (≥32
+                          chars) or dataDir/api-token, created on first run (32 random bytes hex, chmod 600).
+                          apiTokenPath(dataDir). The token is never logged; main.ts prints only its file path.
+    api/
+      server.ts           startApi({ host, port, token, store, actions }) → { url, close() }. node:http + ws@8.23.0
+                          (pinned exact; chosen as a ≥2-week-old release). No Matter imports. Every request and the
+                          WS upgrade need "Authorization: Bearer <token>" (sha256 + timingSafeEqual compare).
+                          Routes: GET /devices, GET /devices/:id, POST /devices/:id/commands { onOff: on|off|toggle }
+                          (returns store's device), POST /commission { code } (→ { ok: true }). WS /events: sends
+                          { type: "snapshot", devices } then { type: "device", change, device } per DeviceStore
+                          change. Errors: { error: { code, message } }; DeviceError → not_found 404, unsupported
+                          422, offline 504, rejected 502, commissioning_failed 502; RequestError 400/401/404/413;
+                          unexpected → logged, 500 "internal". Body limit 16 KiB.
     cli/
       commission.ts       one-off command: prompts for the pairing code (prompt, not argv, so it never lands in shell
                           history), normalizes "1234-567-8901" → digits ("MT:" QR payloads kept as-is), starts the
@@ -184,7 +201,8 @@ matter-connectivity/
                           DeviceOfflineError, CommandRejectedError. All adapters throw these; the API (Step 8) will
                           map `code` to responses. No imports.
       devices.ts          Abilities { onOff?, brightness? (0–100 %), contact? } and Device { id, name, online,
-                          abilities }. No imports.
+                          abilities }; OnOffAction; DeviceActions { setOnOff(id, action), commission(code) }, the
+                          protocol-free interface the API calls. No imports.
     adapters/matter/
       inspect.ts          waitForConnections(node, ms) (polls peer.lifecycle.isConnected); inspectDevices(node) →
                           plain PairedDeviceInfo[] { id, name (nodeLabel || productName), connected,
@@ -218,8 +236,9 @@ matter-connectivity/
                           risks false "offline" flickers on Wi-Fi blips.
       controller.ts       startController(dataDir, beforeStart?): ServerNode; beforeStart(node) (may be async,
                           awaited) runs after defaultFabric() and before node.start()
-      commission.ts       commissionDevice(node, pairingCode): Promise<string>
-                          = node.peers.commission({ pairingCode, timeout: Seconds(60) }); returns client.id
+      commission.ts       normalizePairingCode(input) (moved here from the CLI). commissionDevice(node, code):
+                          Promise<string> = node.peers.commission({ pairingCode: normalized, timeout: Seconds(60) });
+                          wraps failures in CommissioningFailedError (core). Returns client.id
                           (matter.js local id like "peer1", not the Matter node id) as a plain string so Matter
                           types stay inside the adapter.
 ```
@@ -318,9 +337,14 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
-- **Step 8 is next:** the local API (REST + WebSocket) inside the always-running hub, so the app and Atlas can
-  send commands and receive DeviceStore changes. The one-off CLIs can't run while `npm run dev` holds the
-  `data/` lock; the API replaces them for normal use.
+- **Step 9 is next** (tests, lint, structured logging, graceful shutdown, reconnect recovery).
+- **Manual API test recipe** (run from the project folder, with `npm run dev` running in another terminal):
+  `npx wscat -c ws://127.0.0.1:8787/events -H "Authorization: Bearer $(cat data/api-token)"` and
+  `curl -H "Authorization: Bearer $(cat data/api-token)" -X POST -d '{"onOff":"toggle"}' http://127.0.0.1:8787/devices/matter:peer1:1/commands`.
+  The one-off CLIs can't run while `npm run dev` holds the `data/` lock; the API replaces them.
+- **API security notes:** binds 127.0.0.1 by default (set `HUB_API_HOST=0.0.0.0` only when the app needs LAN access,
+  and then add TLS, since the token travels in clear over HTTP). Browsers can't set headers on WebSockets; the
+  native mobile app can. Revisit if a web client is ever needed.
 - matter.js hooks used in Step 7 (0.18.1): `node.env.get(ChangeNotificationService).change` (all attribute
   updates incl. peers), `peer.lifecycle.connectionStateChanged` (`NodeConnectionState`: Connected / Disconnected /
   Reconnecting / WaitingForDeviceDiscovery), `node.peers.added` / `.deleted` (EndpointContainer observables).

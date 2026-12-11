@@ -14,6 +14,19 @@ export interface Abilities {
     contact?: { open: boolean };
 }
 
+/** What can be asked of the onOff ability. */
+export type OnOffAction = "on" | "off" | "toggle";
+
+/**
+ * What the hub can do with devices, whatever protocol they use. The API calls these; main.ts wires them to the
+ * right adapter. Implementations throw core DeviceErrors for expected problems.
+ */
+export interface DeviceActions {
+    setOnOff(deviceId: string, action: OnOffAction): Promise<void>;
+    /** Pairs a new device using a pairing code from its setup flow. Never log the code. */
+    commission(pairingCode: string): Promise<void>;
+}
+
 export interface Device {
     /** Stable, unique id, e.g. "matter:peer1:1". Apps and Atlas refer to devices by this. */
     id: string;

@@ -4,18 +4,12 @@
 import { createInterface } from "node:readline/promises";
 import { loadConfig } from "../config.js";
 import { startController } from "../adapters/matter/controller.js";
-import { commissionDevice } from "../adapters/matter/commission.js";
-
-/** Apple shows codes like "1234-567-8901"; matter.js wants just the digits. QR payloads ("MT:...") stay as-is. */
-function normalizeCode(input: string): string {
-    const code = input.trim();
-    return code.startsWith("MT:") ? code : code.replace(/[\s-]/g, "");
-}
+import { commissionDevice, normalizePairingCode } from "../adapters/matter/commission.js";
 
 // Ask for the code before starting the controller, so Ctrl-C here can't interrupt anything.
 // Read from a prompt (not argv) so the code never lands in shell history.
 const rl = createInterface({ input: process.stdin, output: process.stdout });
-const pairingCode = normalizeCode(await rl.question("Pairing code: "));
+const pairingCode = normalizePairingCode(await rl.question("Pairing code: "));
 rl.close();
 
 if (pairingCode === "") {
