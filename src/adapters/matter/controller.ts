@@ -7,8 +7,14 @@ const FABRIC_LABEL = "Home Hub";
 /**
  * Starts the Matter controller. On first run this creates a new fabric (root key) in dataDir;
  * on later runs it loads the existing one.
+ *
+ * `beforeStart` runs after the node exists but before it goes online: the place to attach listeners, because
+ * going online immediately reconnects to paired devices and their first reports would otherwise be missed.
  */
-export async function startController(dataDir: string): Promise<ServerNode> {
+export async function startController(
+    dataDir: string,
+    beforeStart?: (node: ServerNode) => void | Promise<void>,
+): Promise<ServerNode> {
     // The fabric keys live here, so only our user may open the folder.
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     await chmod(dataDir, 0o700);
@@ -28,6 +34,7 @@ export async function startController(dataDir: string): Promise<ServerNode> {
     try {
         const fabricAuthority = await node.env.load(FabricAuthority);
         await fabricAuthority.defaultFabric({ adminFabricLabel: FABRIC_LABEL });
+        await beforeStart?.(node);
         await node.start();
     } catch (error) {
         await node.close();

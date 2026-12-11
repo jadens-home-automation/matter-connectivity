@@ -137,8 +137,8 @@ One phase at a time; don't jump ahead.
 | 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). Committed. |
 | 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ✅ Done and verified: `npm run commission` paired the plug (`Paired. Device id: peer1`); `npm run dev` afterwards restored it from `data/` and reconnected via CASE with no code, then subscribed automatically. Open issue: device attestation not fully checked (see section 9). |
 | 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | ✅ Done and verified live on the home network: `npm run devices` printed `{ id: "matter:peer1:1", name: "Mini Smart Wi-Fi Plug", online: true, abilities: { onOff: { on: true } } }`. Only the `onOff` rule exists so far; brightness/contact rules come later. |
-| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 Parts 1–2 done, basic Part 4 CLI exists (`npm run set -- <id> on\|off\|toggle`). Bad ids verified to fail with "Unknown device". **Actually switching the plug not yet verified by the user.** Part 3 (typed errors, offline/timeout) still to do. |
-| 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
+| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 Parts 1–2 done, basic Part 4 CLI exists (`npm run set -- <id> on\|off\|toggle`). ✅ Done (brightness deferred). Typed errors + 10 s command timeout. Verified: bad ids → `[not_found]`; withTimeout tested with fake promises; **user confirmed on hardware** that toggling switches the plug and the unplugged case fails with `[offline]`. |
+| 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | ✅ Done. All 4 parts built (`core/state.ts`, `adapters/matter/live.ts`, `beforeStart` hook in controller, `main.ts` prints `[device] …` lines). Max subscription interval lowered to 15 s (user's choice; was ~1 min → ~1m39s offline detection). User confirmed on hardware that it works with the 15 s interval. |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
 | 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | |
 | 10 | Jetson plan (discussion only unless asked): systemd service, network/IPv6 checks, Thread RCP + OTBR, passing Thread dataset to the controller. | |
@@ -157,8 +157,10 @@ matter-connectivity/
   .gitignore              node_modules/, data/, dist/
   data/                   chmod 700. matter.js storage (fabric keys!). git-ignored.
   src/
-    main.ts               loadConfig → startController → log "ready"; SIGINT/SIGTERM → controller.close() → "stopped"
-                          (shuttingDown flag prevents double close)
+    main.ts               creates a DeviceStore and prints every change ("[device] updated <name> (<id>): online, on
+                          → online, off"); startController(dataDir, async node => { connectStore(node, store);
+                          await applySubscriptionSettings(node) }) so both happen before going online; logs "ready". SIGINT/SIGTERM → stop listening →
+                          controller.close() → "stopped" (shuttingDown flag prevents double close)
     config.ts             loadConfig(): { dataDir } = resolve(HUB_DATA_DIR ?? "data")
     cli/
       commission.ts       one-off command: prompts for the pairing code (prompt, not argv, so it never lands in shell
@@ -167,10 +169,20 @@ matter-connectivity/
                           Never logs the code; errors print only error.message. Must not run while `npm run dev` runs
                           (both lock data/).
       set.ts              `npm run set -- <id> on|off|toggle`: validates args, starts controller, waits up to 15 s
-                          for connections, calls setOnOff, prints OK or "Command failed: <message>", closes.
+                          for connections, calls setOnOff, prints OK, "Command failed [<code>]: <message>" for
+                          DeviceErrors, or "Unexpected error:" with the full error otherwise; closes.
       list-devices.ts     `npm run devices` (`-- --raw` also prints Matter's rooms/clusters): starts the controller,
                           waits up to 15 s for peers to connect, prints toDevices(inspectDevices(...)), closes.
     core/
+      state.ts            DeviceStore, the hub's "whiteboard": all() / get(id) / subscribe(listener) → unsubscribe /
+                          sync(idPrefix, devices). sync replaces one adapter's devices (by id prefix, e.g. "matter:")
+                          and announces only real changes as DeviceChange { kind: "added"|"updated"(with previous)|
+                          "removed", device } (equality via JSON). A throwing listener is logged, others still run.
+                          Imports only ./devices.js.
+      errors.ts           Protocol-neutral DeviceError { code: "not_found"|"unsupported"|"offline"|"rejected",
+                          deviceId, message } + subclasses DeviceNotFoundError, UnsupportedAbilityError,
+                          DeviceOfflineError, CommandRejectedError. All adapters throw these; the API (Step 8) will
+                          map `code` to responses. No imports.
       devices.ts          Abilities { onOff?, brightness? (0–100 %), contact? } and Device { id, name, online,
                           abilities }. No imports.
     adapters/matter/
@@ -186,10 +198,26 @@ matter-connectivity/
                           (Step 6 Part 1). parseDeviceId returns undefined (doesn't throw) for: non-"matter" prefix,
                           wrong part count, empty peer, non-integer or leading-zero room, room 0. Bad ids are
                           expected API input; callers (later the API) turn undefined into a "device not found".
-      commands.ts         setOnOff(node, deviceId, "on"|"off"|"toggle"): parseDeviceId → node.peers.get(peerId) →
-                          endpoints.has/for(room) → behaviors.has(OnOffClient.id) → commandsOf(OnOffClient).on/off/
-                          toggle(). Throws plain Errors ("Unknown device: …", "… can't be switched on/off") for now.
-      controller.ts       startController(dataDir): ServerNode
+      commands.ts         setOnOff(node, deviceId, "on"|"off"|"toggle", timeoutMs = COMMAND_TIMEOUT_MS 10 s):
+                          parseDeviceId → node.peers.get(peerId) → endpoints.has/for(room) →
+                          behaviors.has(OnOffClient.id) → commandsOf(OnOffClient).on/off/toggle() wrapped in
+                          withTimeout(). Throws core errors: DeviceNotFoundError, UnsupportedAbilityError,
+                          DeviceOfflineError (timeout), CommandRejectedError (matter.js StatusResponseError, from
+                          @matter/main/types). withTimeout races the command against a timer; it does not cancel
+                          the matter.js call (which may keep retrying) and swallows its late rejection.
+      live.ts             connectStore(node, store) → stop(). Must be called before node.start() (via the
+                          beforeStart hook). On any ChangeNotificationService change, any peer's
+                          lifecycle.connectionStateChanged, or peers.added/deleted, it schedules one batched
+                          (queueMicrotask) refresh: store.sync("matter:", toDevices(inspectDevices(node))).
+                          Re-translating everything each time is deliberate (cheap at home scale, can't drift).
+      subscriptions.ts    MAX_SUBSCRIPTION_INTERVAL = Seconds(15). applySubscriptionSettings(node) sets
+                          peer.setStateOf(NetworkClient, { defaultSubscription: { maxIntervalCeiling } }) on every
+                          paired peer (skips if already set; the value is persisted) and on peers.added; matter.js
+                          re-subscribes when defaultSubscription changes. It's a requested ceiling: mains devices
+                          honor it, battery/ICD devices may pick longer (intended, saves their battery). Below ~10 s
+                          risks false "offline" flickers on Wi-Fi blips.
+      controller.ts       startController(dataDir, beforeStart?): ServerNode; beforeStart(node) (may be async,
+                          awaited) runs after defaultFabric() and before node.start()
       commission.ts       commissionDevice(node, pairingCode): Promise<string>
                           = node.peers.commission({ pairingCode, timeout: Seconds(60) }); returns client.id
                           (matter.js local id like "peer1", not the Matter node id) as a plain string so Matter
@@ -290,8 +318,13 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
-- **Step 6:** user to verify `npm run set -- matter:peer1:1 toggle` actually switches the plug; then Part 3
-  (typed errors in core, offline/timeout handling).
+- **Step 8 is next:** the local API (REST + WebSocket) inside the always-running hub, so the app and Atlas can
+  send commands and receive DeviceStore changes. The one-off CLIs can't run while `npm run dev` holds the
+  `data/` lock; the API replaces them for normal use.
+- matter.js hooks used in Step 7 (0.18.1): `node.env.get(ChangeNotificationService).change` (all attribute
+  updates incl. peers), `peer.lifecycle.connectionStateChanged` (`NodeConnectionState`: Connected / Disconnected /
+  Reconnecting / WaitingForDeviceDiscovery), `node.peers.added` / `.deleted` (EndpointContainer observables).
+  Observables use `.on(fn)` / `.off(fn)`.
 - Note: matter.js log output goes to **stdout** along with the CLI's own output (Step 9: logging).
 - Testing tip: in zsh, `npm run set -- $args` does not word-split `$args`; quote separate arguments.
 - **Storage:** matter.js uses its file key-value driver (`data/hub/driver.json`: kind file, type kv); one file per
