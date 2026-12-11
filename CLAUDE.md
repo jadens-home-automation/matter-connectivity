@@ -140,7 +140,7 @@ One phase at a time; don't jump ahead.
 | 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 Parts 1–2 done, basic Part 4 CLI exists (`npm run set -- <id> on\|off\|toggle`). ✅ Done (brightness deferred). Typed errors + 10 s command timeout. Verified: bad ids → `[not_found]`; withTimeout tested with fake promises; **user confirmed on hardware** that toggling switches the plug and the unplugged case fails with `[offline]`. |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | ✅ Done. All 4 parts built (`core/state.ts`, `adapters/matter/live.ts`, `beforeStart` hook in controller, `main.ts` prints `[device] …` lines). Max subscription interval lowered to 15 s (user's choice; was ~1 min → ~1m39s offline detection). User confirmed on hardware that it works with the 15 s interval. |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | ✅ Done (`src/api/server.ts`, token + host/port in `config.ts`, wired in `main.ts`). Verified on a throwaway hub (separate `HUB_DATA_DIR`, no devices): 401 without/wrong token, 200 list, 404s, 400 bad body/JSON, 502 commissioning_failed for a malformed code (code not logged), WS rejected without token and snapshot with token, binds 127.0.0.1 only, token file 0600, clean shutdown. **User confirmed on the real hub:** `curl` toggle switches the plug and the change shows up on the WebSocket (`wscat`). |
-| 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | 🟡 Built. `npm run check` (typecheck incl. tests + Biome lint + 36 node:test tests) passes. Logging via `src/log.ts`; matter.js quieted to warn. Shutdown hardened (crash handlers, 10 s force-exit). Live run on the real plug: ~8 log lines, clean SIGTERM stop. **Still to verify by the user:** unplug/replug the plug while `npm run dev` runs (no crash, OFFLINE → online). |
+| 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | ✅ Done. `npm run check` (typecheck incl. tests + Biome lint + 36 node:test tests) passes. Logging via `src/log.ts`; matter.js quieted to warn. Shutdown hardened (crash handlers, 10 s force-exit). Live run on the real plug: ~8 log lines, clean SIGTERM stop. User confirmed unplug/replug: OFFLINE → online, no crash. |
 | 10 | Jetson plan (discussion only unless asked): systemd service, network/IPv6 checks, Thread RCP + OTBR, passing Thread dataset to the controller. | |
 
 ---
@@ -359,9 +359,10 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
-- **Step 9 hardware check (user):** with `npm run dev` running, unplug the plug (expect a `[devices] updated …
-  to=OFFLINE` line within ~30 s, no crash), plug it back in (expect `to=online`). Then Step 10 (Jetson plan,
-  discussion only unless asked).
+- **Step 10 in progress** (Jetson plan, discussion only unless the user asks to build). Topics: (1) running as a
+  systemd service, (2) network/IPv6/mDNS checks on Linux, (3) Thread radio (RCP) + OpenThread Border Router,
+  (4) Thread credentials for commissioning Thread devices (phone-first flow: the phone OS needs the hub's Thread
+  network credentials).
 - Before committing anything: `npm run check` (typecheck + lint + tests).
 - The API now also skips WebSocket sends to clients that are no longer open (closed tab / dropped Wi-Fi), and
   reports the real port when started on port 0 (tests use this).
