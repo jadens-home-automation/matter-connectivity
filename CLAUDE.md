@@ -136,8 +136,8 @@ One phase at a time; don't jump ahead.
 | 2 | Repo skeleton: layout, TypeScript, config; empty service logs "ready" | ✅ Done. Lint + tests deliberately deferred to Step 9. User prefers creating folders as needed rather than up front. |
 | 3 | Controller + persistent storage; clean shutdown; storage survives restart | ✅ Done and verified (two runs, same fabric ID). Committed. |
 | 4 | Commissioning from own code: on-network with a pairing code (Apple Home "Turn On Pairing Mode" = multi-admin). BLE is **not** needed on the hub (see section 2). Done when: pair via own command, still paired after restart. | ✅ Done and verified: `npm run commission` paired the plug (`Paired. Device id: peer1`); `npm run dev` afterwards restored it from `data/` and reconnected via CASE with no code, then subscribed automatically. Open issue: device attestation not fully checked (see section 9). |
-| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | 🟡 Parts 1–4 written (`core/devices.ts`, `adapters/matter/inspect.ts`, `adapters/matter/translate.ts`, `npm run devices`). Prints `{ id: "matter:peer1:1", name: "Mini Smart Wi-Fi Plug", online, abilities: { onOff: { on } } }`. **Only verified offline** (laptop was on another network); still to verify at home that it shows `online: true` and a live `on` value. Only the `onOff` rule exists so far; brightness/contact rules come later. |
-| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 In progress (Part 1 done) |
+| 5 | Read endpoints/clusters → map to internal model; handle multi-endpoint devices (don't assume endpoint 1; enumerate). Parts: (1) ability-based model in `src/core/devices.ts`, (2) read endpoints/clusters via matter.js, (3) translate to the model, (4) `list devices` command. Done when: `list devices` prints the plug with its `onOff` ability and state. | ✅ Done and verified live on the home network: `npm run devices` printed `{ id: "matter:peer1:1", name: "Mini Smart Wi-Fi Plug", online: true, abilities: { onOff: { on: true } } }`. Only the `onOff` rule exists so far; brightness/contact rules come later. |
+| 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 Parts 1–2 done, basic Part 4 CLI exists (`npm run set -- <id> on\|off\|toggle`). Bad ids verified to fail with "Unknown device". **Actually switching the plug not yet verified by the user.** Part 3 (typed errors, offline/timeout) still to do. |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | |
 | 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | |
@@ -166,6 +166,8 @@ matter-connectivity/
                           controller, pairs, prints the device id, always closes the controller in `finally`.
                           Never logs the code; errors print only error.message. Must not run while `npm run dev` runs
                           (both lock data/).
+      set.ts              `npm run set -- <id> on|off|toggle`: validates args, starts controller, waits up to 15 s
+                          for connections, calls setOnOff, prints OK or "Command failed: <message>", closes.
       list-devices.ts     `npm run devices` (`-- --raw` also prints Matter's rooms/clusters): starts the controller,
                           waits up to 15 s for peers to connect, prints toDevices(inspectDevices(...)), closes.
     core/
@@ -184,6 +186,9 @@ matter-connectivity/
                           (Step 6 Part 1). parseDeviceId returns undefined (doesn't throw) for: non-"matter" prefix,
                           wrong part count, empty peer, non-integer or leading-zero room, room 0. Bad ids are
                           expected API input; callers (later the API) turn undefined into a "device not found".
+      commands.ts         setOnOff(node, deviceId, "on"|"off"|"toggle"): parseDeviceId → node.peers.get(peerId) →
+                          endpoints.has/for(room) → behaviors.has(OnOffClient.id) → commandsOf(OnOffClient).on/off/
+                          toggle(). Throws plain Errors ("Unknown device: …", "… can't be switched on/off") for now.
       controller.ts       startController(dataDir): ServerNode
       commission.ts       commissionDevice(node, pairingCode): Promise<string>
                           = node.peers.commission({ pairingCode, timeout: Seconds(60) }); returns client.id
@@ -285,8 +290,10 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
-- **Finish Step 5:** run `npm run devices` at home (same Wi-Fi as the plug) and confirm `online: true` and a live
-  `on` value. Then Step 6 (commands).
+- **Step 6:** user to verify `npm run set -- matter:peer1:1 toggle` actually switches the plug; then Part 3
+  (typed errors in core, offline/timeout handling).
+- Note: matter.js log output goes to **stdout** along with the CLI's own output (Step 9: logging).
+- Testing tip: in zsh, `npm run set -- $args` does not word-split `$args`; quote separate arguments.
 - **Storage:** matter.js uses its file key-value driver (`data/hub/driver.json`: kind file, type kv); one file per
   key, e.g. `nodes.peer1.endpoints.1.6.0` = peer1 → endpoint 1 → cluster 6 (OnOff) → attribute 0 (onOff).
   The hub has **no storage of its own yet**; the Device list is rebuilt from matter.js each time. User-facing
