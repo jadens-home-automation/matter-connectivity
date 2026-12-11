@@ -4,6 +4,7 @@ import { loadConfig } from "../config.js";
 import { startController } from "../adapters/matter/controller.js";
 import { setOnOff, type OnOffAction } from "../adapters/matter/commands.js";
 import { waitForConnections } from "../adapters/matter/inspect.js";
+import { DeviceError } from "../core/errors.js";
 
 const ACTIONS: readonly OnOffAction[] = ["on", "off", "toggle"];
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -21,7 +22,13 @@ try {
     await setOnOff(controller, deviceId, action as OnOffAction);
     console.log(`OK: ${deviceId} → ${action}`);
 } catch (error) {
-    console.error("Command failed:", error instanceof Error ? error.message : error);
+    if (error instanceof DeviceError) {
+        // Expected device problems: show the code (what the API will return later) and a readable message.
+        console.error(`Command failed [${error.code}]: ${error.message}`);
+    } else {
+        // Anything else is a bug or something unexpected; show it fully.
+        console.error("Unexpected error:", error);
+    }
     process.exitCode = 1;
 } finally {
     await controller.close();
