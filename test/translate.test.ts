@@ -54,17 +54,55 @@ describe("toDevices", () => {
         assert.ok(devices.every(d => d.online === false), "offline node → every device offline");
     });
 
-    it("skips room 0 and rooms with no known ability", () => {
-        const unknown: PairedDeviceInfo = {
+    it("never turns room 0 into a device, and skips rooms with only housekeeping appliances", () => {
+        const odd: PairedDeviceInfo = {
             id: "peer3",
-            name: "Mystery Gadget",
+            name: "Odd Gadget",
             connected: true,
             rooms: [
                 { number: 0, clusters: ["basicInformation", "onOff"], onOff: true }, // root room never counts
-                { number: 1, clusters: ["someVendorCluster"] },
+                { number: 1, clusters: ["descriptor", "identify", "groups"] }, // nothing a user would control
             ],
         };
-        assert.deepEqual(toDevices([unknown]), []);
+        assert.deepEqual(toDevices([odd]), []);
+    });
+
+    it("shows devices the hub can't use yet, with what's unsupported (e.g. a smart lock)", () => {
+        const lock: PairedDeviceInfo = {
+            id: "peer4",
+            name: "Front Door Lock",
+            connected: true,
+            rooms: [
+                { number: 0, clusters: ["descriptor", "basicInformation"] },
+                { number: 1, clusters: ["descriptor", "identify", "doorLock", "powerSource"] },
+            ],
+        };
+        assert.deepEqual(toDevices([lock]), [
+            {
+                id: "matter:peer4:1",
+                name: "Front Door Lock",
+                online: true,
+                abilities: {},
+                unsupported: ["doorLock", "powerSource"],
+            },
+        ]);
+    });
+
+    it("lists partly supported features next to the abilities (e.g. a dimmable bulb today)", () => {
+        const bulb: PairedDeviceInfo = {
+            id: "peer5",
+            name: "Dimmable Bulb",
+            connected: true,
+            rooms: [{ number: 1, clusters: ["descriptor", "identify", "onOff", "levelControl"], onOff: false }],
+        };
+        const [device] = toDevices([bulb]);
+        assert.deepEqual(device?.abilities, { onOff: { on: false } });
+        assert.deepEqual(device?.unsupported, ["levelControl"]);
+    });
+
+    it("leaves `unsupported` out when everything is supported (the plug)", () => {
+        const [device] = toDevices([plug]);
+        assert.equal(device !== undefined && "unsupported" in device, false);
     });
 
     it("handles several nodes and no nodes", () => {

@@ -35,4 +35,9 @@ export interface Device {
     /** Whether the hub can currently reach the device. */
     online: boolean;
     abilities: Abilities;
+    /**
+     * Features the device has that the hub can't use yet, named by the adapter (e.g. "doorLock", "levelControl").
+     * Present only when non-empty. Lets the app show "paired, not fully supported yet" instead of hiding the device.
+     */
+    unsupported?: string[];
 }

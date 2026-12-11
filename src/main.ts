@@ -118,5 +118,6 @@ function describe(device: Device): string {
     if (onOff) parts.push(onOff.on ? "on" : "off");
     if (brightness) parts.push(`${brightness.level}%`);
     if (contact) parts.push(contact.open ? "open" : "closed");
+    if (device.unsupported) parts.push(`not supported yet: ${device.unsupported.join(" ")}`);
     return parts.join(", ");
 }

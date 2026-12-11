@@ -76,7 +76,9 @@ The same code must later run on the **Jetson (Linux, ARM64)**. Nothing macOS-onl
   of existing abilities. This replaced the original fixed-kinds idea (`Plug`, `Light`, `ContactSensor`) because
   writing every kind felt like too much work and would leave devices unsupported. Matter clusters map almost
   1:1 to abilities (`OnOff` → `onOff`, `LevelControl` → `brightness`, `BooleanState` → `contact`). Devices with
-  unknown clusters still appear, with only their known abilities. Matter's raw device-type list is not exposed
+  unknown clusters still appear, with only their known abilities, plus an `unsupported` list of the clusters the
+  hub can't use yet; a device with **no** known ability still appears (abilities `{}`), so a paired lock doesn't
+  look like a failed pairing. Matter's raw device-type list is not exposed
   to the app. Later: an RTSP/ONVIF camera
   adapter and the user's own proprietary-protocol adapter. **Nothing outside `src/adapters/matter/` imports Matter
   types.** `core/` never imports from `adapters/`.
@@ -222,7 +224,7 @@ matter-connectivity/
                           DeviceOfflineError, CommandRejectedError. All adapters throw these; the API (Step 8) will
                           map `code` to responses. No imports.
       devices.ts          Abilities { onOff?, brightness? (0–100 %), contact? } and Device { id, name, online,
-                          abilities }; OnOffAction; DeviceActions { setOnOff(id, action), commission(code) }, the
+                          abilities, unsupported?: string[] (adapter's feature names, only when non-empty) }; OnOffAction; DeviceActions { setOnOff(id, action), commission(code) }, the
                           protocol-free interface the API calls. No imports.
     adapters/matter/
       inspect.ts          waitForConnections(node, ms) (polls peer.lifecycle.isConnected); inspectDevices(node) →
@@ -230,7 +232,10 @@ matter-connectivity/
                           rooms: { number, clusters (behaviors.supported keys), onOff? } }.
                           Uses BasicInformationClient / OnOffClient from @matter/main/behaviors/*.
       translate.ts        toDevices(paired): Device[]. Pure function, no matter.js. Skips room 0; one Device per
-                          work room with ≥1 known ability; id = "matter:<peerId>:<room>"; room number appended
+                          work room that has ≥1 known ability OR ≥1 unsupported cluster (not in SUPPORTED_CLUSTERS
+                          = { onOff } nor HOUSEKEEPING_CLUSTERS = descriptor, identify, groups, scenesManagement,
+                          binding, fixedLabel, userLabel); `unsupported` set only when non-empty. When adding an
+                          ability, add its rule in abilitiesOf AND its cluster id to SUPPORTED_CLUSTERS; id = "matter:<peerId>:<room>"; room number appended
                           to the name only if the node has several work rooms. One rule per ability
                           (abilitiesOf); only onOff so far.
                           Also deviceIdFor({ peerId, room }) and parseDeviceId(id) → MatterAddress | undefined
@@ -359,6 +364,13 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
+- **Device support today (discussed after Step 9):** any Matter device can be *paired*; only the `onOff` ability
+  is understood. Dimmable bulbs show on/off with `unsupported: ["levelControl"]`; contact sensors, blinds
+  (`windowCovering`), locks (`doorLock`), thermostats, sensors appear with abilities `{}` and an `unsupported`
+  list. Each new ability = core type + inspect read + translate rule (+ SUPPORTED_CLUSTERS) + command/API + tests.
+  Contact-sensor trap: Matter BooleanState `true` usually means contact = **closed**. Locks are security-heavy
+  (confirmation/PIN/audit for remote unlock). Cameras/doorbells: Matter 1.5 camera clusters (WebRTC) exist but
+  matter.js support is unverified; the plan's RTSP/ONVIF camera adapter is the preferred path.
 - **Step 10 in progress** (Jetson plan, discussion only unless the user asks to build). Topics: (1) running as a
   systemd service, (2) network/IPv6/mDNS checks on Linux, (3) Thread radio (RCP) + OpenThread Border Router,
   (4) Thread credentials for commissioning Thread devices (phone-first flow: the phone OS needs the hub's Thread
