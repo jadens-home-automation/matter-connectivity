@@ -1,4 +1,4 @@
-import { ServerNode } from "@matter/main";
+import type { ServerNode } from "@matter/main";
 import { OnOffClient } from "@matter/main/behaviors/on-off";
 import { StatusResponseError } from "@matter/main/types";
 import {

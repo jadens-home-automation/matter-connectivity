@@ -4,6 +4,9 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { DeviceActions, OnOffAction } from "../core/devices.js";
 import { DeviceError, type DeviceErrorCode } from "../core/errors.js";
 import type { DeviceChange, DeviceStore } from "../core/state.js";
+import { createLogger } from "../log.js";
+
+const log = createLogger("api");
 
 // The hub's front door: a local API for the app, Atlas and automations. Protocol-free (no Matter imports).
 //
@@ -71,8 +74,8 @@ export async function startApi({ host, port, token, store, actions }: ApiOptions
             return sendJson(res, 200, store.all());
         }
 
-        if (segments[0] === "devices" && segments.length >= 2) {
-            const id = segments[1]!;
+        const id = segments[1];
+        if (segments[0] === "devices" && id !== undefined) {
 
             if (req.method === "GET" && segments.length === 2) {
                 const device = store.get(id);
@@ -119,6 +122,8 @@ export async function startApi({ host, port, token, store, actions }: ApiOptions
     wss.on("connection", (ws: WebSocket) => {
         ws.send(JSON.stringify({ type: "snapshot", devices: store.all() }));
         const unsubscribe = store.subscribe((change: DeviceChange) => {
+            // A client can disappear between a change and this send (closed tab, Wi-Fi drop): just skip it.
+            if (ws.readyState !== ws.OPEN) return;
             ws.send(JSON.stringify({ type: "device", change: change.kind, device: change.device }));
         });
         ws.on("close", unsubscribe);
@@ -133,8 +138,12 @@ export async function startApi({ host, port, token, store, actions }: ApiOptions
         });
     });
 
+    // Report the port actually used (port 0 means "any free port", which the tests rely on).
+    const address = server.address();
+    const actualPort = typeof address === "object" && address ? address.port : port;
+
     return {
-        url: `http://${host.includes(":") ? `[${host}]` : host}:${port}`,
+        url: `http://${host.includes(":") ? `[${host}]` : host}:${actualPort}`,
         close: () => closeAll(server, wss),
     };
 }
@@ -179,14 +188,14 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 function sendError(res: ServerResponse, error: unknown): void {
     if (error instanceof RequestError) {
-        return sendJson(res, error.status, { error: { code: error.code, message: error.message } });
+        sendJson(res, error.status, { error: { code: error.code, message: error.message } });
+    } else if (error instanceof DeviceError) {
+        sendJson(res, STATUS_FOR[error.code], { error: { code: error.code, message: error.message } });
+    } else {
+        // Unexpected: log it here, but don't leak internals to the caller.
+        log.error("unexpected error while handling a request", { error });
+        sendJson(res, 500, { error: { code: "internal", message: "Internal error" } });
     }
-    if (error instanceof DeviceError) {
-        return sendJson(res, STATUS_FOR[error.code], { error: { code: error.code, message: error.message } });
-    }
-    // Unexpected: log it here, but don't leak internals to the caller.
-    console.error("API error:", error);
-    sendJson(res, 500, { error: { code: "internal", message: "Internal error" } });
 }
 
 async function closeAll(server: Server, wss: WebSocketServer): Promise<void> {

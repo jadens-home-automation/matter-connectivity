@@ -55,7 +55,7 @@ export async function loadApiToken(dataDir: string): Promise<string> {
 
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     const token = randomBytes(32).toString("hex");
-    await writeFile(path, token + "\n", { mode: 0o600 });
+    await writeFile(path, `${token}\n`, { mode: 0o600 });
     await chmod(path, 0o600); // only our user may read it
     return token;
 }

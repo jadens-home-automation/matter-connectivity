@@ -1,4 +1,4 @@
-import { Seconds, ServerNode } from "@matter/main";
+import { Seconds, type ServerNode } from "@matter/main";
 import { CommissioningFailedError } from "../../core/errors.js";
 
 // How long to search the network for the device before giving up.

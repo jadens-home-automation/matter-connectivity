@@ -7,13 +7,17 @@
     "commission": "tsx src/cli/commission.ts",
     "devices": "tsx src/cli/list-devices.ts",
     "set": "tsx src/cli/set.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "tsx --test test/*.test.ts",
+    "lint": "biome lint",
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "devDependencies": {
+    "@biomejs/biome": "2.6.8",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.1",
     "tsx": "^4.23.15",

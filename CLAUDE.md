@@ -140,7 +140,7 @@ One phase at a time; don't jump ahead.
 | 6 | Commands: `OnOff` on/off/toggle, `LevelControl` brightness through the adapter; errors/timeouts (offline). Parts: (1) parseDeviceId ✅, (2) adapter function that invokes On/Off/Toggle on the right endpoint (API verified: `node.peers.get("peer1")` → `peer.endpoints.for(room).commandsOf(OnOffClient).on()/off()/toggle()`), (3) errors: unknown device, missing ability, offline/timeout, (4) `npm run set -- <id> on|off|toggle`. Brightness deferred until a dimmable device is available (the plug has no LevelControl). | 🟡 Parts 1–2 done, basic Part 4 CLI exists (`npm run set -- <id> on\|off\|toggle`). ✅ Done (brightness deferred). Typed errors + 10 s command timeout. Verified: bad ids → `[not_found]`; withTimeout tested with fake promises; **user confirmed on hardware** that toggling switches the plug and the unplugged case fails with `[offline]`. |
 | 7 | Subscriptions → internal state store; intervals; device drop-off and return. Done when: physical button updates state within 1–2 s. | ✅ Done. All 4 parts built (`core/state.ts`, `adapters/matter/live.ts`, `beforeStart` hook in controller, `main.ts` prints `[device] …` lines). Max subscription interval lowered to 15 s (user's choice; was ~1 min → ~1m39s offline detection). User confirmed on hardware that it works with the 15 s interval. |
 | 8 | Local API: REST (list, get state, command, start commissioning) + WebSocket events; localhost by default; API token. Done when: control via `curl` and watch events in a WS client. | ✅ Done (`src/api/server.ts`, token + host/port in `config.ts`, wired in `main.ts`). Verified on a throwaway hub (separate `HUB_DATA_DIR`, no devices): 401 without/wrong token, 200 list, 404s, 400 bad body/JSON, 502 commissioning_failed for a malformed code (code not logged), WS rejected without token and snapshot with token, binds 127.0.0.1 only, token file 0600, clean shutdown. **User confirmed on the real hub:** `curl` toggle switches the plug and the change shows up on the WebSocket (`wscat`). |
-| 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | |
+| 9 | Tests (mock Matter layer), lint, structured logging, graceful shutdown, reconnect recovery. Done when: tests pass and unplug/replug doesn't crash the service. | 🟡 Built. `npm run check` (typecheck incl. tests + Biome lint + 36 node:test tests) passes. Logging via `src/log.ts`; matter.js quieted to warn. Shutdown hardened (crash handlers, 10 s force-exit). Live run on the real plug: ~8 log lines, clean SIGTERM stop. **Still to verify by the user:** unplug/replug the plug while `npm run dev` runs (no crash, OFFLINE → online). |
 | 10 | Jetson plan (discussion only unless asked): systemd service, network/IPv6 checks, Thread RCP + OTBR, passing Thread dataset to the controller. | |
 
 ---
@@ -150,14 +150,35 @@ One phase at a time; don't jump ahead.
 ```
 matter-connectivity/
   CLAUDE.md
-  package.json            "type": "module"; scripts: dev = tsx src/main.ts, commission = tsx src/cli/commission.ts,
-                          typecheck = tsc --noEmit
+  package.json            "type": "module"; scripts: dev = tsx src/main.ts, commission, devices, set (CLIs),
+                          typecheck = tsc --noEmit -p tsconfig.test.json (src + test), test = tsx --test
+                          test/*.test.ts (Node's built-in runner), lint = biome lint, check = all three.
+                          Deps pinned exact where picked in Step 8/9: ws 8.23.0, @biomejs/biome 2.6.8.
+  tsconfig.test.json      extends tsconfig.json, rootDir ".", noEmit, includes src + test (for type-checking tests).
+  biome.json              Biome linter (recommended rules, formatter off). Architecture rules via
+                          noRestrictedImports: src/core/** may not import @matter/**, ws, ../adapters/**, ../api/**;
+                          src/api/** may not import @matter/** or ../adapters/**. (Note: "@matter/*" only matches one
+                          level; "@matter/**" is needed for deep imports like @matter/main/behaviors/on-off.)
+                          typescript-eslint was not used: it doesn't support TypeScript 7 (peer typescript <6.1).
+  test/                   translate.test.ts (toDevices, power strip, ids), state.test.ts (DeviceStore),
+                          commands.test.ts (setOnOff against a fake ServerNode: peers → endpoints → commands;
+                          not_found/unsupported/offline/rejected; withTimeout), api.test.ts (real API on port 0 with a
+                          fake DeviceActions: auth, routes, validation, error→status mapping, WS snapshot + change).
+                          The "[store] listener failed … broken listener" ERROR line during tests is expected.
   tsconfig.json           target ES2023, module/moduleResolution NodeNext, strict, rootDir src, outDir dist,
                           skipLibCheck, types: ["node"]
   .gitignore              node_modules/, data/, dist/
   data/                   chmod 700. matter.js storage (fabric keys!). git-ignored.
   src/
-    main.ts               (Step 8) builds DeviceActions { setOnOff, commission } from the Matter adapter, starts the
+    log.ts                createLogger(scope) → { debug, info, warn, error }(message, fields?). HUB_LOG_LEVEL
+                          (debug|info|warn|error, default info), HUB_LOG_FORMAT=json for one JSON object per line
+                          (for the Jetson/journald); warn/error → stderr. Used by the service code (main, api, store,
+                          matter subscriptions); the interactive CLIs keep plain console output.
+    main.ts               (Step 9) logs via createLogger("hub") / ("devices"); uncaughtException and
+                          unhandledRejection → log + graceful shutdown with exit code 1; shutdown force-exits after
+                          SHUTDOWN_TIMEOUT_MS = 10 s; SIGINT and SIGTERM (systemd stop) handled; API start failure →
+                          close controller, exit 1.
+                          (Step 8) builds DeviceActions { setOnOff, commission } from the Matter adapter, starts the
                           API after the controller (closes the controller if the API fails to start, e.g. port in
                           use), prints "API listening on …" and the token file path. Shutdown order: api.close() →
                           stop listening → controller.close().
@@ -249,6 +270,7 @@ and subscribes (`Subscription successful ... interval ~1m`). No code was written
 `autoStartCommissionedPeers` behavior.
 
 `startController` does: mkdir + chmod 700 on dataDir → `Environment.default.vars.set("storage.path", dataDir)` →
+`vars.set("log.level", HUB_MATTER_LOG_LEVEL ?? "warn")` (matter.js defaults to debug with hex dumps) →
 `vars.set("runtime.signals", false)` (main.ts owns shutdown order, so matter.js must not handle Ctrl-C itself) →
 `ServerNode.create(ServerNode.RootEndpointWithoutGroupcast.with(ControllerBehavior), { id: "hub",
 commissioning: { enabled: false }, controller: { adminFabricLabel: "Home Hub" },
@@ -337,7 +359,13 @@ The user's job:
 ## 9. Open to-dos
 
 - Commit the Step 4 test result / this CLAUDE.md update if not yet committed.
-- **Step 9 is next** (tests, lint, structured logging, graceful shutdown, reconnect recovery).
+- **Step 9 hardware check (user):** with `npm run dev` running, unplug the plug (expect a `[devices] updated …
+  to=OFFLINE` line within ~30 s, no crash), plug it back in (expect `to=online`). Then Step 10 (Jetson plan,
+  discussion only unless asked).
+- Before committing anything: `npm run check` (typecheck + lint + tests).
+- The API now also skips WebSocket sends to clients that are no longer open (closed tab / dropped Wi-Fi), and
+  reports the real port when started on port 0 (tests use this).
+- Section 7 note superseded: matter.js logs are now quiet by default (`HUB_MATTER_LOG_LEVEL` to change).
 - **Manual API test recipe** (run from the project folder, with `npm run dev` running in another terminal):
   `npx wscat -c ws://127.0.0.1:8787/events -H "Authorization: Bearer $(cat data/api-token)"` and
   `curl -H "Authorization: Bearer $(cat data/api-token)" -X POST -d '{"onOff":"toggle"}' http://127.0.0.1:8787/devices/matter:peer1:1/commands`.

@@ -1,4 +1,7 @@
+import { createLogger } from "../log.js";
 import type { Device } from "./devices.js";
+
+const log = createLogger("store");
 
 // The hub's "whiteboard": the current state of every device, from every adapter, plus announcements when something
 // changes. Adapters write to it; the API (Step 8), automations and Atlas read from it and listen to it.
@@ -60,7 +63,7 @@ export class DeviceStore {
                 listener(change);
             } catch (error) {
                 // One broken listener must not stop the others (or the adapter that made the change).
-                console.error("DeviceStore listener failed:", error);
+                log.error("listener failed", { deviceId: change.device.id, error });
             }
         }
     }

@@ -1,4 +1,4 @@
-import { ChangeNotificationService, ClientNode, ServerNode } from "@matter/main";
+import { ChangeNotificationService, type ClientNode, type ServerNode } from "@matter/main";
 import type { DeviceStore } from "../../core/state.js";
 import { inspectDevices } from "./inspect.js";
 import { toDevices } from "./translate.js";

@@ -1,4 +1,7 @@
-import { ClientNode, NetworkClient, Seconds, ServerNode } from "@matter/main";
+import { type ClientNode, NetworkClient, Seconds, type ServerNode } from "@matter/main";
+import { createLogger } from "../../log.js";
+
+const log = createLogger("matter");
 
 // How quickly the hub notices a device that disappeared (unplugged, Wi-Fi lost).
 //
@@ -27,7 +30,7 @@ async function applyTo(peer: ClientNode): Promise<void> {
  */
 export async function applySubscriptionSettings(node: ServerNode): Promise<void> {
     node.peers.added.on(peer => {
-        applyTo(peer).catch(error => console.error(`Could not set subscription settings for ${peer.id}:`, error));
+        applyTo(peer).catch(error => log.error("could not set subscription settings", { peer: peer.id, error }));
     });
     for (const peer of node.peers.commissioned) {
         await applyTo(peer);

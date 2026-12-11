@@ -1,4 +1,4 @@
-import { ServerNode } from "@matter/main";
+import type { ServerNode } from "@matter/main";
 import { BasicInformationClient } from "@matter/main/behaviors/basic-information";
 import { OnOffClient } from "@matter/main/behaviors/on-off";
 

@@ -23,6 +23,9 @@ export async function startController(
     env.vars.set("storage.path", dataDir);
     // We handle Ctrl-C ourselves in main.ts so the whole service shuts down in our order.
     env.vars.set("runtime.signals", false);
+    // matter.js logs every message at debug level by default (hex dumps). Keep only warnings and errors unless
+    // asked: HUB_MATTER_LOG_LEVEL=debug | info | notice | warn | error.
+    env.vars.set("log.level", process.env.HUB_MATTER_LOG_LEVEL ?? "warn");
 
     const node = await ServerNode.create(ServerNode.RootEndpointWithoutGroupcast.with(ControllerBehavior), {
         id: "hub",
